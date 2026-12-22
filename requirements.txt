@@ -1,4 +1,5 @@
-streamlit>=1.45,<2
-xgboost-cpu>=3.4.1,<4
-pandas>=2.2,<3
-numpy>=1.26,<3
+streamlit
+xgboost-cpu
+pandas
+numpy
+scikit-learn
