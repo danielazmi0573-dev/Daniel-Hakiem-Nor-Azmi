@@ -1,0 +1,16 @@
+{
+    "accuracy": 0.5393843880817533,
+    "macro_f1": 0.33178203251475413,
+    "roc_auc": 0.6029475257495837,
+    "train": 311349,
+    "validation": 100927,
+    "test": 101525,
+    "total_records": 513801,
+    "encoded_features": 57,
+    "model": "Weighted CPU Histogram XGBoost",
+    "class_counts": {
+        "Fatal": 7553,
+        "Serious": 116813,
+        "Slight": 389435
+    }
+}

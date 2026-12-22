@@ -1,0 +1,13 @@
+{
+  "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+  "gpu": "Tesla T4, 15360 MiB, 580.82.07",
+  "ram_gib": 12.671405792236328,
+  "python": "3.13.18",
+  "xgboost": "3.4.1",
+  "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "threads": 2,
+  "trees": 100,
+  "depth": 6,
+  "weighted": true,
+  "repeats": 3
+}
