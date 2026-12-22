@@ -13,9 +13,9 @@ def csv(name, **kw):
     return pd.read_csv(root/name, **kw)
 @st.cache_resource
 def load():
-    model = xgb.XGBClassifier()
+    model = xgb.Booster()
     model.load_model(str(root/'model.json'))
-    model.set_params(device='cpu')
+    model.set_param({'device':'cpu'})
     return model
 model=load()
 m=read('metrics.json')
@@ -50,10 +50,11 @@ if page=='Live prediction':
             # Same one-hot order as the fitted encoder, then three numerical fields.
             x=[int(v==c) for v,cs in zip(vals,options) for c in cs]+[speed,hour,month]
             assert len(x)==57
-            p=model.predict_proba(np.array([x],dtype=np.float32))[0]
-            st.metric('Predicted severity',labels[p.argmax()],border=True)
-            for name,s in zip(labels,p):
-                st.progress(float(s),text=f'{name}  {s:.1%}')
+            p=model.inplace_predict(np.array([x],dtype=np.float32))[0]
+            adjusted=p*np.array([0.5,0.8,1.0])
+            cards([('Original',labels[p.argmax()]),('Adjusted',labels[adjusted.argmax()])])
+            st.table(pd.DataFrame({'Original':p,'Adjusted':adjusted},index=labels).round(4))
+            st.caption('The largest score wins. The adjusted rule multiplies fatal by 0.5, serious by 0.8 and slight by 1.0. Adjusted scores need not sum to one.')
         else:
             st.info('Select Predict severity to score this scenario.')
         st.caption('Class-weighted scores are uncalibrated. For classroom use only. This model cannot estimate whether a collision will occur.')
@@ -62,21 +63,39 @@ elif page=='Overview':
     st.subheader('Severity distribution')
     st.bar_chart(pd.Series(m['class_counts'],name='Records'))
     st.table(pd.DataFrame({'Period':['2021–2023','2024','2025'],'Purpose':['Training','Validation','Testing'],'Records':[m[k] for k in ['train','validation','test']]}))
-elif page=='Evaluation':
-    st.caption('CPU Histogram • 2025 test set • 101,525 collisions')
-    cards([('Accuracy',f"{m['accuracy']:.2%}"),('Macro F1',f"{m['macro_f1']:.4f}"),('Macro ROC AUC',f"{m['roc_auc']:.4f}")])
-    report=csv('classification_report.csv',index_col=0).loc[labels]
-    st.table(report.round(4))
-    st.bar_chart(report.drop(columns='support'),stack=False)
-elif page=='Error analysis':
-    cm=csv('confusion_matrix.csv',index_col=0)
-    st.subheader('Confusion matrix')
-    st.caption('Rows show actual severity. Columns show predicted severity.')
-    st.table(cm)
-    st.warning(f"{cm.loc['Serious','Slight']:,} of {cm.loc['Serious'].sum():,} serious collisions were classified as slight.")
-    st.write('Of all predictions labelled fatal, only 3.62% were correct. The model identified 50.10% of actual fatal cases.')
+elif page in ['Evaluation','Error analysis']:
+    st.caption('2025 test set • 101,525 collisions • Weighted CPU Histogram')
+    orig=csv('confusion_matrix.csv',index_col=0).loc[labels,labels].to_numpy()
+    # Configuration 20 from the supplied Colab test output, fixed to the group model.
+    adj=np.array([[232,395,826],[1499,3971,19721],[3070,7801,64010]])
+    assert np.array_equal(orig.sum(1),adj.sum(1))
+    base=np.zeros_like(orig)
+    base[:,2]=orig.sum(1)
+    def stats(a):
+        hits=np.diag(a)
+        recall=hits/a.sum(1)
+        precision=hits/np.maximum(a.sum(0),1)
+        f=2*hits/(a.sum(0)+a.sum(1))
+        return [hits.sum()/a.sum(),f.mean(),*recall],pd.DataFrame({'Precision':precision,'Recall':recall,'F1':f,'Cases':a.sum(1)},index=labels)
+    if page=='Evaluation':
+        table=pd.DataFrame({k:stats(a)[0] for k,a in [('Original',orig),('Adjusted',adj),('Always slight',base)]},index=['Accuracy','Macro F1','Fatal recall','Serious recall','Slight recall'])
+        st.table(table.style.format('{:.2%}'))
+        st.bar_chart(table.iloc[2:,:2],stack=False)
+        st.caption(f"Original score macro ROC AUC {m['roc_auc']:.4f}. The adjustment changes the decision rule only.")
+        st.write('Configuration 20 was selected on 2024 validation data. Fatal recall fell below the exploratory 20% target in 2025.')
+        for col,(name,a) in zip(st.columns(2),[('Original',orig),('Adjusted',adj)]):
+            col.subheader(name)
+            col.table(stats(a)[1].round(4))
+    else:
+        st.caption('Rows show actual severity. Columns show predicted severity.')
+        for col,(name,a) in zip(st.columns(2),[('Original',orig),('Adjusted',adj)]):
+            col.subheader(name)
+            col.table(pd.DataFrame(a,index=labels,columns=labels))
+            col.write(f'{a[0,0]:,} fatal collisions detected out of {a[0].sum():,}.')
+        st.warning('The adjusted rule correctly classified 14,577 more slight collisions, but missed 496 additional fatal and 629 additional serious cases.')
+    st.caption('Test counts come from the original export and the supplied Colab results for configuration 20.')
 elif page=='CPU vs GPU':
-    st.caption('Weighted Histogram on both devices • median of three runs • Intel Xeon and Tesla T4')
+    st.caption('Original decision rule • Weighted Histogram on both devices • median of three runs • Intel Xeon and Tesla T4')
     df=csv('benchmark_summary.csv')
     df=df[df.model!='GPU Stress']
     full=df[df.rows==311349].set_index('model')
