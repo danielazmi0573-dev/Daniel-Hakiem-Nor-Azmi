@@ -1,0 +1,160 @@
+from pathlib import Path
+import json, calendar
+import streamlit as st
+import pandas as pd
+import numpy as np
+import xgboost as xgb
+
+st.set_page_config(page_title="Road Safety | UPNM", layout="wide")
+root = Path(__file__).parent
+def read(name):
+    return json.loads((root/name).read_text())
+def csv(name, **kw):
+    return pd.read_csv(root/name, **kw)
+@st.cache_resource
+def load():
+    model = xgb.Booster()
+    model.load_model(str(root/'model.json'))
+    model.set_param({'device':'cpu'})
+    return model
+model=load()
+m=read('metrics.json')
+labels=['Fatal','Serious','Slight']
+options=read('labels.json')
+def cards(items):
+    for col,(name,value) in zip(st.columns(len(items)),items):
+        col.metric(name,value,border=True)
+import base64
+@st.cache_data
+def banner(data):
+    return base64.b64encode(data).decode()
+photo=next((root/f for f in ['road.jpg','road.png'] if (root/f).exists()),None)
+image='none'
+if photo:
+    mime='jpeg' if photo.suffix=='.jpg' else 'png'
+    image=f'url(data:image/{mime};base64,{banner(photo.read_bytes())})'
+st.markdown("""
+<style>
+.block-container{padding-top:4rem;max-width:1440px}
+.rs-head{background:#09223a linear-gradient(95deg,#061729ef,#06172960 57%,transparent);background-size:cover;background-position:center;border-radius:18px;padding:clamp(18px,3vw,38px);margin-bottom:6px;color:white}
+.rs-head small{font-size:12px;color:#7ae2d4;font-weight:700;letter-spacing:2px}
+.rs-head h1{font-size:clamp(26px,3vw,42px);letter-spacing:-1px;color:white;line-height:1.2;padding:8px 0}
+.rs-head div{color:#e2edf7;font-size:14px}
+[data-testid="stMetric"]{background:linear-gradient(120deg,#102841,#0a1c30);border-radius:14px;border:1px solid #244561;padding:16px;color:#fff}
+[data-testid="stMetric"] *{color:#e4effa!important}
+[data-testid="stMetricValue"] *{color:#6be6ce!important;font-size:clamp(20px,2vw,32px)!important}
+[data-testid="stFormSubmitButton"] button{background:#137369;color:white;border:0;font-weight:bold;width:100%}
+[data-testid="stSidebar"] [role="radiogroup"] label{padding:8px;border-radius:9px}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#26ac9c22;box-shadow:inset 3px 0 #22b8a9}
+.rs-track{height:12px;border-radius:6px;background:#8a9db433;overflow:hidden;margin:7px 0 18px}
+.rs-row{display:flex;justify-content:space-between;gap:10px;font-size:15px}
+</style>""",unsafe_allow_html=True)
+def meters(names,values,details):
+    for name,value,desc,color in zip(names,values,details,['#ed6b62','#e7a131','#1bb6a0']):
+        st.markdown(f'<div class="rs-row"><b>{name}</b><span>{desc}</span></div><div class="rs-track"><div style="width:{value*100:.4f}%;height:100%;background:{color}"></div></div>',unsafe_allow_html=True)
+
+st.sidebar.title('Road Safety')
+st.sidebar.caption('UPNM  /  TPD3753  /  Track A')
+page=st.sidebar.radio('Explore',['Live prediction','Overview','Evaluation','Error analysis','CPU vs GPU','Scalability'])
+st.sidebar.divider()
+st.sidebar.write('**Weighted XGBoost**')
+st.sidebar.caption('Great Britain • 2021–2025 • Police-reported injury collisions')
+st.markdown(f'''<div class="rs-head" style="background-image:linear-gradient(95deg,#061729f5,#06172988 55%,#06172915),{image}">
+<small>ROAD SAFETY &nbsp; / &nbsp; UPNM</small><h1>{page}</h1><div>Great Britain &nbsp; · &nbsp; 2021–2025 &nbsp; · &nbsp; Weighted XGBoost</div></div>''',unsafe_allow_html=True)
+if page=='Live prediction':
+    st.caption('Estimate severity for a reported collision. Change the conditions and run the model.')
+    a,b=st.columns([1.45,1])
+    with a, st.form('inputs'):
+        l,r=st.columns(2)
+        def pick(col,i,title,index):
+            return col.selectbox(title,options[i],index=index)
+        vals=[pick(l,0,'Road type',3),pick(l,1,'Weather',1),pick(l,2,'Lighting',1),pick(l,3,'Surface',1),pick(r,4,'Day',1)]
+        junction=pick(l,6,'Junction',1)
+        vals.extend([options[5][[0,1,1,1,2,1,3,4,5,6,0][options[6].index(junction)]],junction])
+        speed=r.selectbox('Speed limit (mph)',[10,20,30,40,50,60,70],index=2)
+        hour=r.slider('Hour',0,23,12)
+        month=r.selectbox('Month',range(1,13),format_func=lambda i:calendar.month_name[i],index=5)
+        run=st.form_submit_button('Predict severity',type='primary')
+    with b:
+        if run:
+            # Same one-hot order as the fitted encoder, then three numerical fields.
+            x=[int(v==c) for v,cs in zip(vals,options) for c in cs]+[speed,hour,month]
+            assert len(x)==57
+            p=model.inplace_predict(np.array([x],dtype=np.float32))[0]
+            adjusted=p*np.array([0.5,0.8,1.0])
+            cards([('Original',labels[p.argmax()]),('Adjusted',labels[adjusted.argmax()])])
+            st.markdown('**Adjusted decision scores**')
+            meters(labels,adjusted,[f'{v:.3f}' for v in adjusted])
+            with st.expander('Compare all scores'):
+                st.table(pd.DataFrame({'Original':p,'Adjusted':adjusted},index=labels).round(4))
+            st.caption('The largest score wins. The adjusted rule multiplies fatal by 0.5, serious by 0.8 and slight by 1.0. Adjusted scores need not sum to one.')
+        else:
+            st.subheader('Prediction results')
+            st.info('Choose the conditions and click Predict severity to compare both rules.')
+            st.markdown('**Decision weights**')
+            meters(labels,[0.5,0.8,1.0],['× 0.5','× 0.8','× 1.0'])
+        st.caption('Class-weighted scores are uncalibrated. For classroom use only. This model cannot estimate whether a collision will occur.')
+elif page=='Overview':
+    cards([('Collisions',f"{m['total_records']:,}"),('Inputs',10),('Encoded features',57)])
+    st.subheader('Severity distribution')
+    counts=[m['class_counts'][key] for key in labels]
+    meters(labels,[c/m['total_records'] for c in counts],[f"{c:,}  ·  {c/m['total_records']:.2%}" for c in counts])
+    st.subheader('Data split by year')
+    st.table(pd.DataFrame({'Period':['2021–2023','2024','2025'],'Purpose':['Training','Validation','Testing'],'Records':[m[k] for k in ['train','validation','test']]}))
+elif page in ['Evaluation','Error analysis']:
+    st.caption('2025 test set • 101,525 collisions • Weighted CPU Histogram')
+    orig=csv('confusion_matrix.csv',index_col=0).loc[labels,labels].to_numpy()
+    # Configuration 20 from the supplied Colab test output, fixed to the group model.
+    adj=np.array([[232,395,826],[1499,3971,19721],[3070,7801,64010]])
+    assert np.array_equal(orig.sum(1),adj.sum(1))
+    base=np.zeros_like(orig)
+    base[:,2]=orig.sum(1)
+    def stats(a):
+        hits=np.diag(a)
+        recall=hits/a.sum(1)
+        precision=hits/np.maximum(a.sum(0),1)
+        f=2*hits/(a.sum(0)+a.sum(1))
+        return [hits.sum()/a.sum(),f.mean(),*recall],pd.DataFrame({'Precision':precision,'Recall':recall,'F1':f,'Cases':a.sum(1)},index=labels)
+    if page=='Evaluation':
+        table=pd.DataFrame({k:stats(a)[0] for k,a in [('Original',orig),('Adjusted',adj),('Always slight',base)]},index=['Accuracy','Macro F1','Fatal recall','Serious recall','Slight recall'])
+        cards([('Original accuracy','53.94%'),('Adjusted accuracy','67.19%'),('Fatal recall','50.10% → 15.97%')])
+        st.table(table.style.format('{:.2%}'))
+        st.bar_chart(table.iloc[2:,:2]*100,stack=False,color=['#16b8a6','#5886df'],y_label='Recall (%)')
+        st.caption(f"Original score macro ROC AUC {m['roc_auc']:.4f}. The adjustment changes the decision rule only.")
+        st.write('Configuration 20 was selected on 2024 validation data. Fatal recall fell below the exploratory 20% target in 2025.')
+        for col,(name,a) in zip(st.columns(2),[('Original',orig),('Adjusted',adj)]):
+            col.subheader(name)
+            col.table(stats(a)[1].round(4))
+    else:
+        st.caption('Rows show actual severity. Columns show predicted severity.')
+        for col,(name,a) in zip(st.columns(2),[('Original',orig),('Adjusted',adj)]):
+            col.subheader(name)
+            matrix=pd.DataFrame(a,index=labels,columns=labels)
+            def shade(row):
+                return [f'background-color:rgba({"26,181,155" if key==row.name else "238,118,82"},{0.08+0.45*v/row.sum()})' for key,v in row.items()]
+            col.table(matrix.style.apply(shade,axis=1).format('{:,}'))
+            col.write(f'{a[0,0]:,} fatal collisions detected out of {a[0].sum():,}.')
+        st.warning('The adjusted rule correctly classified 14,577 more slight collisions, but missed 496 additional fatal and 629 additional serious cases.')
+    st.caption('Test counts come from the original export and the supplied Colab results for configuration 20.')
+elif page=='CPU vs GPU':
+    st.caption('Original decision rule • Weighted Histogram on both devices • median of three runs • Intel Xeon and Tesla T4')
+    df=csv('benchmark_summary.csv')
+    df=df[df.model!='GPU Stress']
+    full=df[df.rows==311349].set_index('model')
+    c,g=full.loc['CPU Histogram'],full.loc['GPU Histogram']
+    cards([('CPU training',f'{c.training_s:.2f} s'),('GPU training',f'{g.training_s:.2f} s'),('Speedup',f'{c.training_s/g.training_s:.2f}×')])
+    st.table(full[['accuracy','macro_f1','training_s','inference_s','peak_ram_mib','peak_vram_mib']].T.round(4))
+    metric=st.selectbox('Compare by training size',['training_s','inference_s','macro_f1','peak_ram_mib'])
+    st.line_chart(df.pivot(index='rows',columns='model',values=metric),color=['#5886df','#16b8a6'],x_label='Training rows')
+    st.caption('CPU Exact results were unavailable for this comparison.')
+else:
+    st.caption('GPU stress test • one run per size • repeated training records')
+    df=csv('benchmark_summary.csv')
+    df=df[df.model=='GPU Stress'].set_index('rows')
+    cards([('Largest workload','10M rows'),('Training time','52.10 s'),('Peak VRAM','1,906 MiB')])
+    metric=st.selectbox('Measure',['training_s','peak_vram_mib','training_rows_per_s','peak_ram_mib'])
+    st.line_chart(df[metric],color='#16b8a6',x_label='Training rows')
+    st.table(df[['training_s','peak_vram_mib','training_rows_per_s']].round(2))
+    st.caption('The largest run used 10 million rows created by repeating training data. It measures computing capacity only.')
+st.divider()
+st.caption('Source • UK Department for Transport, Road Safety Open Data • UPNM academic demonstration')
